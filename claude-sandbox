@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IMAGE="${CLAUDE_IMAGE:-claude-sandbox:latest}"
+PROJECT="$(basename "$(pwd)")"
+CONTAINER_HOME="/home/claude"
+CONTAINER_NAME="claude-${PROJECT}"
+NO_AUTH=false
+CLEAN=false
+NO_PID=false
+NO_NET=false
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-auth) NO_AUTH=true; shift ;;  # login with a different account
+        --clean)   CLEAN=true;   shift ;;  # remove container and volume, start fresh
+        --no-pid)  NO_PID=true;  shift ;;  # disable --pid=host
+        --no-net)  NO_NET=true;  shift ;;  # disable --network=host
+        *) break ;;
+    esac
+done
+
+if [ "$CLEAN" = true ]; then
+    docker rm -f "${CONTAINER_NAME}" 2>/dev/null || true
+    docker volume rm "claude-${PROJECT}-config" 2>/dev/null || true
+fi
+
+# Named volume is the base for ~/.claude; bind overlays shadow specific paths.
+CLAUDE_MOUNTS=(
+    "-v" "claude-${PROJECT}-config:${CONTAINER_HOME}/.claude"
+    "-v" "${HOME}/.claude/ide:${CONTAINER_HOME}/.claude/ide"
+    "-v" "${HOME}/.claude/projects:${CONTAINER_HOME}/.claude/projects"
+    "-v" "${HOME}/.claude/agents:${CONTAINER_HOME}/.claude/agents"
+    "-v" "${HOME}/.claude/skills:${CONTAINER_HOME}/.claude/skills"
+    "-v" "${HOME}/.claude/settings.json:${CONTAINER_HOME}/.claude/settings.json"
+)
+
+# Credentials are omitted with --no-auth to force a fresh login.
+if [ "$NO_AUTH" = false ] && [ -f "${HOME}/.claude/.credentials.json" ]; then
+    CLAUDE_MOUNTS+=("-v" "${HOME}/.claude/.credentials.json:${CONTAINER_HOME}/.claude/.credentials.json")
+    CLAUDE_MOUNTS+=("-v" "${HOME}/.claude/.claude.json:${CONTAINER_HOME}/.claude/.claude.json")
+fi
+
+# Resume a stopped container if one exists, otherwise create a new one.
+if docker start -ai "${CONTAINER_NAME}" 2>/dev/null; then
+    exit $?
+fi
+
+exec docker run -it \
+  --name "${CONTAINER_NAME}" \
+  $( [ "$NO_PID" = false ] && echo "--pid=host" ) \
+  $( [ "$NO_NET" = false ] && echo "--network=host" ) \
+  "${CLAUDE_MOUNTS[@]}" \
+  -v "$(pwd):$(pwd)" \
+  -w "$(pwd)" \
+  -e CLAUDE_CONFIG_DIR="${CONTAINER_HOME}/.claude" \
+  -e NODE_OPTIONS="--max-old-space-size=4096" \
+  "${IMAGE}" \
+  "$@"
